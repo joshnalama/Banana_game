@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../services/api.js';
 
-export default function GoogleSignInButton({ onCredentialSuccess, onError }) {
+export default function GoogleSignInButton({ onCredentialSuccess, onError, onAvailabilityChange }) {
   const btnRef = useRef(null);
   const [isConfigured, setIsConfigured] = useState(false);
 
@@ -10,8 +10,11 @@ export default function GoogleSignInButton({ onCredentialSuccess, onError }) {
 
     api('/api/config')
       .then(({ googleClientId }) => {
-        if (!active || !googleClientId) return;
-        setIsConfigured(true);
+        if (!active) return;
+        const available = Boolean(googleClientId);
+        setIsConfigured(available);
+        onAvailabilityChange?.(available);
+        if (!available) return;
 
         const initializeGSI = () => {
           if (!active || !btnRef.current || !window.google?.accounts?.id) return;
@@ -53,12 +56,14 @@ export default function GoogleSignInButton({ onCredentialSuccess, onError }) {
           document.head.appendChild(script);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) onAvailabilityChange?.(false);
+      });
 
     return () => {
       active = false;
     };
-  }, [onCredentialSuccess, onError]);
+  }, [onCredentialSuccess, onError, onAvailabilityChange]);
 
   if (!isConfigured) return null;
 
@@ -68,4 +73,3 @@ export default function GoogleSignInButton({ onCredentialSuccess, onError }) {
     </div>
   );
 }
-
