@@ -16,7 +16,8 @@ export default function GameOverModal({
   onPlayAgain,
   onDashboard,
 }) {
-  const accuracy = stats.total > 0 ? stats.solved / stats.total : 0;
+  const safeTotal = Math.max(1, stats.total || stats.solved || 1);
+  const accuracy = Math.min(1, Math.max(0, stats.solved / safeTotal));
   const gradeObj = calculateGrade(accuracy);
 
   useEffect(() => {
@@ -27,6 +28,7 @@ export default function GameOverModal({
         spread: 80,
         origin: { y: 0.6 },
         colors: ['#fee135', '#38bdf8', '#ff85a2', '#10b981'],
+        disableForReducedMotion: true,
       });
     } else {
       eventBus.emit('audio:play', { sound: 'giggle' });
@@ -41,6 +43,8 @@ export default function GameOverModal({
         animate={{ scale: 1, y: 0, opacity: 1 }}
         transition={{ type: 'spring', stiffness: 350, damping: 22 }}
       >
+        <div className="game-over-mode-pill">{stats.modeTitle}</div>
+
         {/* Grade Ribbon & Title */}
         <div className="game-over-header">
           <div className="grade-badge-circle" style={{ borderColor: gradeObj.color, color: gradeObj.color }}>
@@ -69,8 +73,8 @@ export default function GameOverModal({
             <span className="stat-val">{stats.solved} / {stats.total}</span>
           </div>
           <div className="recap-stat-box">
-            <span className="stat-label">MAX COMBO</span>
-            <span className="stat-val">🔥 {stats.bestCombo}x</span>
+            <span className="stat-label">MAX COMBO / AVG TIME</span>
+            <span className="stat-val">🔥 {stats.bestCombo}x · {stats.avgTimeSec ? `${stats.avgTimeSec}s` : '—'}</span>
           </div>
         </div>
 
@@ -99,4 +103,3 @@ export default function GameOverModal({
     </div>
   );
 }
-
