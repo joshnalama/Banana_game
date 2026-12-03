@@ -30,10 +30,15 @@ export function calculateGrade(ratioOrScore, isScore = false) {
 }
 
 export function calculatePuzzleScore({ base = 100, hintsUsed = 0, wrongAttempts = 0, elapsedSec = 0, modeMult = 1, combo = 1 }) {
+  if (modeMult <= 0) return 0;
   const penalty = hintsUsed * 20 + wrongAttempts * 15;
   const speedBonus = Math.max(0, 20 - elapsedSec);
   const rawBase = Math.max(10, base - penalty + speedBonus);
-  const comboMultiplier = 1 + Math.min(combo - 1, 5) * 0.2; // up to 2x for 5x streak
+  const comboMultiplier = 1 + Math.min(Math.max(0, combo - 1), 5) * 0.2; // up to 2x for 5x streak
   return Math.round(rawBase * modeMult * comboMultiplier);
+}
+
+export function validateRoomCode(code) {
+  return typeof code === 'string' && /^[A-Z0-9]{6}$/.test(code.trim().toUpperCase());
 }
 
