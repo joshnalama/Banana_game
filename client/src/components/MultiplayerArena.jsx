@@ -1,20 +1,32 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import { api } from '../services/api.js';
 import { eventBus } from '../services/eventBus.js';
 import Numpad from './Numpad.jsx';
 import MatchIntro from './MatchIntro.jsx';
+import FloatingPoints from './FloatingPoints.jsx';
 
-export default function MultiplayerArena({ user, onExit }) {
+export default function MultiplayerArena({ user, onExit, initialRoomCode = '', onRefreshUser }) {
   const [room, setRoom] = useState(null);
-  const [roomCodeInput, setRoomCodeInput] = useState('');
+  const [roomCodeInput, setRoomCodeInput] = useState(initialRoomCode);
   const [selectedDuration, setSelectedDuration] = useState(180); // 3, 5, or 7 mins (180, 300, 420)
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [showCountdown, setShowCountdown] = useState(false);
+  const [countdownNum, setCountdownNum] = useState(null);
   const [timeLeft, setTimeLeft] = useState(0);
-  const [copied, setCopied] = useState(false);
+  const [copiedType, setCopiedType] = useState(''); // 'code' | 'link' | ''
+  const [wrongDigits, setWrongDigits] = useState([]);
+  const [shake, setShake] = useState(false);
+  const [floatingTrigger, setFloatingTrigger] = useState(0);
+  const [lastGain, setLastGain] = useState(0);
+  const [lastCombo, setLastCombo] = useState(1);
   const sseRef = useRef(null);
+
+  useEffect(() => {
+    if (initialRoomCode && !room) {
+      setRoomCodeInput(initialRoomCode.toUpperCase());
+    }
+  }, [initialRoomCode, room]);
 
   // Auto-connect SSE stream when room is active
   useEffect(() => {
@@ -25,13 +37,15 @@ export default function MultiplayerArena({ user, onExit }) {
     sseRef.current = sse;
 
     sse.onerror = (e) => {
-      // Reconnection or close notice
       console.warn('SSE stream notice:', e);
     };
 
     sse.addEventListener('room_state', (e) => {
       const data = JSON.parse(e.data);
       setRoom(data);
+      const isHost = data.host.id === user?.id;
+      const mine = isHost ? data.host : data.guest;
+      if (mine?.wrongDigits) setWrongDigits(mine.wrongDigits);
     });
 
     sse.addEventListener('player_joined', (e) => {
@@ -40,14 +54,21 @@ export default function MultiplayerArena({ user, onExit }) {
       eventBus.emit('audio:play', { sound: 'fanfare' });
     });
 
-    sse.addEventListener('countdown_start', () => {
-      setShowCountdown(true);
+    sse.addEventListener('countdown_start', (e) => {
+      const data = JSON.parse(e.data);
+      setCountdownNum(data.count ?? 3);
+    });
+
+    sse.addEventListener('countdown_tick', (e) => {
+      const data = JSON.parse(e.data);
+      setCountdownNum(data.count);
     });
 
     sse.addEventListener('match_start', (e) => {
       const data = JSON.parse(e.data);
       setRoom(data.room);
-      setShowCountdown(false);
+      setCountdownNum(null);
+      setWrongDigits([]);
       eventBus.emit('audio:play', { sound: 'countdown_go' });
     });
 
@@ -57,18 +78,26 @@ export default function MultiplayerArena({ user, onExit }) {
         if (!prev) return prev;
         const updated = { ...prev };
         if (updated[data.role]) {
-          updated[data.role].score = data.totalScore;
-          updated[data.role].streak = data.streak;
-          updated[data.role].solved = data.solved;
-          if (data.newPuzzle) {
-            updated[data.role].puzzleImage = data.newPuzzle.image;
-            updated[data.role].puzzleId = data.newPuzzle.puzzleId;
-          }
+          updated[data.role] = {
+            ...updated[data.role],
+            score: data.totalScore,
+            streak: data.streak,
+            solved: data.solved,
+            wrongDigits: [],
+            ...(data.newPuzzle ? {
+              puzzleImage: data.newPuzzle.image,
+              puzzleId: data.newPuzzle.puzzleId,
+            } : {}),
+          };
         }
         return updated;
       });
 
       if (data.userId === user?.id) {
+        setWrongDigits([]);
+        setLastGain(data.points || 100);
+        setLastCombo(data.streak || 1);
+        setFloatingTrigger((c) => c + 1);
         eventBus.emit('audio:play', { sound: 'correct', param: data.streak });
       } else {
         eventBus.emit('audio:play', { sound: 'bubble' });
@@ -77,7 +106,21 @@ export default function MultiplayerArena({ user, onExit }) {
 
     sse.addEventListener('player_missed', (e) => {
       const data = JSON.parse(e.data);
+      setRoom((prev) => {
+        if (!prev || !prev[data.role]) return prev;
+        return {
+          ...prev,
+          [data.role]: {
+            ...prev[data.role],
+            streak: 0,
+            wrong: data.wrong,
+          },
+        };
+      });
       if (data.userId === user?.id) {
+        setWrongDigits(data.wrongDigits || ((prev) => [...prev, data.digit]));
+        setShake(true);
+        setTimeout(() => setShake(false), 500);
         eventBus.emit('audio:play', { sound: 'wrong' });
       }
     });
@@ -85,27 +128,35 @@ export default function MultiplayerArena({ user, onExit }) {
     sse.addEventListener('match_forfeit', (e) => {
       const data = JSON.parse(e.data);
       setRoom(data.room);
+      setCountdownNum(null);
       eventBus.emit('audio:play', { sound: 'fanfare' });
+      onRefreshUser?.();
     });
 
     sse.addEventListener('match_finished', (e) => {
       const data = JSON.parse(e.data);
       setRoom(data.room);
+      setCountdownNum(null);
       eventBus.emit('audio:play', { sound: 'fanfare' });
+      onRefreshUser?.();
     });
 
     return () => {
       sse.close();
     };
-  }, [room?.code, user?.id]);
+  }, [room?.code, user?.id, onRefreshUser]);
 
   // Match timer loop
   useEffect(() => {
     if (room?.status !== 'active' || !room.endsAt) return;
-    const interval = setInterval(() => {
+    const updateClock = () => {
       const remain = Math.max(0, Math.round((room.endsAt - Date.now()) / 1000));
       setTimeLeft(remain);
-      if (remain <= 0) clearInterval(interval);
+      return remain;
+    };
+    updateClock();
+    const interval = setInterval(() => {
+      if (updateClock() <= 0) clearInterval(interval);
     }, 1000);
     return () => clearInterval(interval);
   }, [room?.status, room?.endsAt]);
@@ -162,7 +213,7 @@ export default function MultiplayerArena({ user, onExit }) {
   };
 
   // Submit Answer in duel
-  const handleNumpadSubmit = async (digit) => {
+  const handleNumpadSubmit = useCallback(async (digit) => {
     if (!room || room.status !== 'active') return;
     try {
       await api(`/api/rooms/${room.code}/answer`, {
@@ -172,7 +223,7 @@ export default function MultiplayerArena({ user, onExit }) {
     } catch (err) {
       setErrorMsg(err.message);
     }
-  };
+  }, [room]);
 
   // Forfeit duel
   const handleForfeit = async () => {
@@ -184,11 +235,23 @@ export default function MultiplayerArena({ user, onExit }) {
     }
   };
 
-  const copyRoomCode = () => {
+  const handleLeaveArena = async () => {
+    if (room && (room.status === 'active' || room.status === 'countdown')) {
+      await api(`/api/rooms/${room.code}/forfeit`, { method: 'POST' }).catch(() => {});
+    }
+    sseRef.current?.close();
+    setRoom(null);
+    onExit();
+  };
+
+  const copyShare = (type) => {
     if (!room?.code) return;
-    navigator.clipboard?.writeText(room.code);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    const text = type === 'link'
+      ? `${window.location.origin}/?room=${room.code}`
+      : room.code;
+    navigator.clipboard?.writeText(text);
+    setCopiedType(type);
+    setTimeout(() => setCopiedType(''), 2000);
     eventBus.emit('audio:play', { sound: 'bubble' });
   };
 
@@ -211,7 +274,7 @@ export default function MultiplayerArena({ user, onExit }) {
           <div className="lobby-action-card">
             <span className="lobby-card-icon">🍍</span>
             <h3>Host a Duel Arena</h3>
-            <p>Create a private arena and share the room code with your opponent.</p>
+            <p>Create a private arena and share the room code or URL with your opponent.</p>
 
             <div className="duration-selector">
               <span>Match Duration:</span>
@@ -250,7 +313,7 @@ export default function MultiplayerArena({ user, onExit }) {
             <div className="join-code-input-row">
               <input
                 type="text"
-                placeholder="ROOM CODE (e.g. KRABBY)"
+                placeholder="CODE (e.g. KRABBY)"
                 maxLength={6}
                 value={roomCodeInput}
                 onChange={(e) => setRoomCodeInput(e.target.value.toUpperCase())}
@@ -274,33 +337,75 @@ export default function MultiplayerArena({ user, onExit }) {
   const myData = isHost ? room.host : room.guest;
   const opponentData = isHost ? room.guest : room.host;
 
+  const myScore = myData?.score || 0;
+  const oppScore = opponentData?.score || 0;
+  const maxRaceScore = Math.max(500, myScore, oppScore);
+  const formatClock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+
   return (
     <div className="multiplayer-arena-container">
-      {showCountdown && <MatchIntro onComplete={() => setShowCountdown(false)} title="DUEL BEGINS!" />}
+      {countdownNum !== null && (
+        <MatchIntro
+          externalCount={countdownNum}
+          allowSkip={false}
+          title="DUEL BEGINS!"
+        />
+      )}
 
       {/* Room Header Banner */}
       <div className="duel-header-bar">
         <div className="duel-room-badge">
           <span>ARENA: </span>
-          <b className="room-code-text" onClick={copyRoomCode} title="Click to copy">
+          <b className="room-code-text" onClick={() => copyShare('code')} title="Click to copy code">
             {room.code}
           </b>
-          <button className="copy-code-btn" onClick={copyRoomCode}>
-            {copied ? '✓ Copied' : '📋 Copy'}
+          <button className="copy-code-btn" onClick={() => copyShare('code')}>
+            {copiedType === 'code' ? '✓ Code' : '📋 Code'}
+          </button>
+          <button className="copy-code-btn" onClick={() => copyShare('link')}>
+            {copiedType === 'link' ? '✓ Link' : '🔗 Invite URL'}
           </button>
         </div>
 
         <div className="duel-status-pill">
           {room.status === 'waiting' && '⏳ WAITING FOR DUELIST'}
           {room.status === 'countdown' && '🚨 GET READY!'}
-          {room.status === 'active' && `⚔️ ACTIVE MATCH · ${timeLeft}s LEFT`}
+          {room.status === 'active' && `⚔️ LIVE DUEL · ${formatClock(timeLeft)}`}
           {room.status === 'finished' && '🏆 MATCH CONCLUDED'}
         </div>
 
-        <button className="hud-exit-btn" onClick={onExit}>
+        <button className="hud-exit-btn" onClick={handleLeaveArena}>
           Leave Arena
         </button>
       </div>
+
+      {/* Live Krabby Patty Duel Race Track */}
+      {(room.status === 'active' || room.status === 'finished') && (
+        <div className="duel-race-track-card">
+          <div className="race-lane">
+            <span className="race-label">{myData?.avatar} {myData?.username}</span>
+            <div className="race-bar-track">
+              <div
+                className="race-bar-fill my-fill"
+                style={{ width: `${Math.min(100, (myScore / maxRaceScore) * 100)}%` }}
+              />
+            </div>
+            <b className="race-pts">{myScore}</b>
+          </div>
+          <div className="race-lane">
+            <span className="race-label">{opponentData?.avatar || '❓'} {opponentData?.username || 'Opponent'}</span>
+            <div className="race-bar-track">
+              <div
+                className="race-bar-fill opp-fill"
+                style={{ width: `${Math.min(100, (oppScore / maxRaceScore) * 100)}%` }}
+              />
+            </div>
+            <b className="race-pts">{oppScore}</b>
+          </div>
+        </div>
+      )}
+
+      {errorMsg && <div className="arena-error-box">{errorMsg}</div>}
 
       {/* Match Result Overlay if finished */}
       {room.status === 'finished' && (
@@ -309,7 +414,7 @@ export default function MultiplayerArena({ user, onExit }) {
           initial={{ scale: 0.9, opacity: 0 }}
           animate={{ scale: 1, opacity: 1 }}
         >
-          <h2>{room.winner === user.username ? '🏆 VICTORY IS YOURS!' : '⚓ MATCH RECAP'}</h2>
+          <h2>{room.winner === user.username ? '🏆 VICTORY IS YOURS!' : room.winner === 'Tie Game!' ? '🤝 TIE GAME!' : '⚓ MATCH RECAP'}</h2>
           <p>Winner: <b style={{ color: '#fee135' }}>{room.winner}</b></p>
           <div className="duel-final-scores">
             <div>
@@ -331,16 +436,18 @@ export default function MultiplayerArena({ user, onExit }) {
       {/* Split-Screen 1v1 Arena */}
       <div className="duel-split-stage">
         {/* Left Side: You */}
-        <div className="duel-player-pane my-pane">
+        <div className={`duel-player-pane my-pane ${shake ? 'shake-active' : ''}`} style={{ position: 'relative' }}>
           <div className="duel-player-header">
             <span className="player-avatar-large">{myData?.avatar || '🧽'}</span>
             <div>
               <h3>{myData?.username || 'You'} (YOU)</h3>
               <span className="player-stats-sub">
-                Score: <b>{myData?.score || 0}</b> · Solved: {myData?.solved || 0} · Streak: {myData?.streak || 0}x
+                Score: <b>{myScore}</b> · Solved: {myData?.solved || 0} · Streak: {myData?.streak || 0}x
               </span>
             </div>
           </div>
+
+          <FloatingPoints triggerKey={floatingTrigger} points={lastGain} combo={lastCombo} />
 
           {room.status === 'waiting' && (
             <div className="waiting-ready-box">
@@ -350,6 +457,11 @@ export default function MultiplayerArena({ user, onExit }) {
               >
                 {myData?.ready ? '✓ READY TO DUEL!' : 'READY UP'}
               </button>
+              <p className="ready-hint-sub">
+                {opponentData
+                  ? (opponentData.ready ? 'Opponent is ready! Click READY UP to start countdown.' : 'Waiting for opponent to ready up…')
+                  : 'Invite a friend with the room code or Invite URL above.'}
+              </p>
             </div>
           )}
 
@@ -360,7 +472,11 @@ export default function MultiplayerArena({ user, onExit }) {
                   <img src={myData.puzzleImage} alt="Your Duel Puzzle" className="duel-img" />
                 </div>
               )}
-              <Numpad onDigit={handleNumpadSubmit} />
+              <Numpad
+                onDigit={handleNumpadSubmit}
+                disabled={room.status !== 'active'}
+                wrongDigits={wrongDigits}
+              />
               <button className="forfeit-btn" onClick={handleForfeit}>
                 Surrender Match
               </button>
@@ -375,7 +491,7 @@ export default function MultiplayerArena({ user, onExit }) {
             <div>
               <h3>{opponentData?.username || 'Waiting for Opponent…'}</h3>
               <span className="player-stats-sub">
-                Score: <b>{opponentData?.score || 0}</b> · Solved: {opponentData?.solved || 0} · Streak: {opponentData?.streak || 0}x
+                Score: <b>{oppScore}</b> · Solved: {opponentData?.solved || 0} · Streak: {opponentData?.streak || 0}x
               </span>
             </div>
           </div>
@@ -383,7 +499,7 @@ export default function MultiplayerArena({ user, onExit }) {
           {!opponentData ? (
             <div className="waiting-placeholder">
               <span className="spinning-bubble">🫧</span>
-              <p>Share room code <b>{room.code}</b> to start the duel!</p>
+              <p>Share room code <b>{room.code}</b> or copy the Invite URL to start the duel!</p>
             </div>
           ) : room.status === 'waiting' ? (
             <div className="waiting-ready-box">
@@ -396,11 +512,15 @@ export default function MultiplayerArena({ user, onExit }) {
               <div className="opponent-live-badge">● LIVE SSE STREAM</div>
               <div className="opponent-score-progress">
                 <span>Opponent Score</span>
-                <b>{opponentData.score} PTS</b>
+                <b>{oppScore} PTS</b>
               </div>
               <div className="opponent-streak-progress">
                 <span>Current Streak</span>
                 <b>🔥 {opponentData.streak}x COMBO</b>
+              </div>
+              <div className="opponent-streak-progress">
+                <span>Wrong Attempts</span>
+                <b>❌ {opponentData.wrong || 0}</b>
               </div>
               <div className="opponent-avatar-status">
                 <span className="reaction-emoji-big">{opponentData.avatar}</span>
@@ -413,4 +533,3 @@ export default function MultiplayerArena({ user, onExit }) {
     </div>
   );
 }
-
