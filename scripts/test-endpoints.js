@@ -1,45 +1,78 @@
+import assert from 'node:assert/strict';
 import { generateProceduralPuzzle } from '../server/src/fallbackPuzzle.js';
 import { createHMACSeal, verifyHMACSeal, generateGuestIdentifier } from '../server/src/crypto.js';
 import { sseManager } from '../server/src/sseManager.js';
-import { calculateGrade, calculatePuzzleScore, validateDigit } from '../shared/src/validation.js';
+import { calculateGrade, calculatePuzzleScore, validateDigit, validateRoomCode } from '../shared/src/validation.js';
 
-console.log('Testing Shared Contracts & Fallback Engine...');
+console.log('Running Bikini Bottom Math Lab Unit & Integration Suite...');
 
-// 1. Procedural Puzzle Fallback Test
-const puz = generateProceduralPuzzle();
-console.log('Procedural puzzle generated: solution =', puz.solution, 'isFallback =', puz.isFallback);
-if (!validateDigit(puz.solution)) throw new Error('Invalid solution generated');
+// 1. Procedural Puzzle Fallback Stress Test (25 iterations)
+for (let i = 0; i < 25; i++) {
+  const puz = generateProceduralPuzzle();
+  assert.equal(validateDigit(puz.solution), true, `Invalid fallback solution: ${puz.solution}`);
+  assert.equal(puz.isFallback, true);
+  assert.ok(puz.image.startsWith('data:image/svg+xml;utf8,'));
+}
+console.log('PASS: Procedural SVG fallback produces valid 0-9 puzzles across 25 runs');
 
 // 2. HMAC Cryptographic Sealing Test
-const seal = createHMACSeal('test_round_1', puz.solution, 'secret_123');
-const isAuthentic = verifyHMACSeal('test_round_1', puz.solution, seal, 'secret_123');
-const isTampered = verifyHMACSeal('test_round_1', (puz.solution + 1) % 10, seal, 'secret_123');
-console.log('HMAC Seal verification authentic:', isAuthentic);
-console.log('HMAC Seal verification tampered fails:', !isTampered);
-if (!isAuthentic || isTampered) throw new Error('HMAC verification failed');
+const sampleSeal = createHMACSeal('test_round_1', 7, 'secret_123');
+assert.equal(verifyHMACSeal('test_round_1', 7, sampleSeal, 'secret_123'), true);
+assert.equal(verifyHMACSeal('test_round_1', 8, sampleSeal, 'secret_123'), false);
+assert.equal(verifyHMACSeal('test_round_2', 7, sampleSeal, 'secret_123'), false);
+console.log('PASS: HMAC-SHA256 seal authentic & tamper checks');
 
-// 3. Guest Identifier Generation Test
+// 3. Guest Identifier & Room Code Validation
 const guest = generateGuestIdentifier();
-console.log('Guest identifier created:', guest.username, guest.guestId);
+assert.ok(guest.username.length >= 6);
+assert.ok(guest.guestId.startsWith('guest_'));
+assert.equal(validateRoomCode('KRABBY'), true);
+assert.equal(validateRoomCode('bad'), false);
+console.log('PASS: Guest cryptographic identity & room code validation');
 
-// 4. Scoring & Grade Calculation
-const score = calculatePuzzleScore({ base: 100, hintsUsed: 1, wrongAttempts: 1, elapsedSec: 5, modeMult: 1.5, combo: 3 });
-console.log('Calculated puzzle score:', score);
-const gradeS = calculateGrade(0.98);
-const gradeD = calculateGrade(0.4);
-console.log('Grade calculation:', gradeS.grade, gradeS.title, '|', gradeD.grade, gradeD.title);
+// 4. Shared Scoring & Grade Contract Tests
+const timedScore = calculatePuzzleScore({ base: 100, hintsUsed: 1, wrongAttempts: 1, elapsedSec: 5, modeMult: 1.5, combo: 3 });
+assert.equal(timedScore, 168);
+const practiceScore = calculatePuzzleScore({ base: 100, hintsUsed: 0, wrongAttempts: 0, elapsedSec: 2, modeMult: 0, combo: 5 });
+assert.equal(practiceScore, 0);
+assert.equal(calculateGrade(0.98).grade, 'S');
+assert.equal(calculateGrade(0.4).grade, 'D');
+console.log('PASS: Shared scoring (including practice=0) & grade tiers');
 
-// 5. SSE Multiplayer Manager Room Lifecycle Test
+// 5. SSE Multiplayer Lifecycle, wrongDigits & onMatchFinish Callback Test
+let finishedNotified = false;
+const unsub = sseManager.onMatchFinish(() => { finishedNotified = true; });
+
 const hostUser = { id: 101, username: 'SpongeBob_Host', avatar: '🧽' };
 const guestUser = { id: 102, username: 'Patrick_Guest', avatar: '⭐' };
 const room = sseManager.createRoom({ hostUser, duration: 180 });
-console.log('Room created code:', room.code);
+assert.equal(validateRoomCode(room.code), true);
+
 sseManager.joinRoom(room.code, guestUser);
-console.log('Guest joined:', room.guest.username);
 sseManager.setReady(room.code, hostUser.id, true);
 sseManager.setReady(room.code, guestUser.id, true);
-console.log('Both ready, room status:', room.status);
+assert.equal(room.status, 'countdown');
 
-console.log('\nAll unit and integration checks PASSED perfectly!');
+sseManager.startMatch(room);
+assert.equal(room.status, 'active');
 
+const correctSol = room.host.currentPuzzle.solution;
+const wrongSol = (correctSol + 1) % 10;
+const missRes = sseManager.submitAnswer(room.code, hostUser.id, wrongSol);
+assert.equal(missRes.correct, false);
+assert.deepEqual(missRes.wrongDigits, [wrongSol]);
+
+const hitRes = sseManager.submitAnswer(room.code, hostUser.id, correctSol);
+assert.equal(hitRes.correct, true);
+assert.ok(hitRes.score >= 100);
+assert.deepEqual(room.host.wrongDigits, []);
+
+sseManager.handleForfeit(room, guestUser.id, 'surrendered');
+assert.equal(room.status, 'finished');
+assert.equal(room.winner, hostUser.username);
+assert.equal(finishedNotified, true);
+unsub();
+console.log('PASS: SSE duel lifecycle, wrongDigits tracking, and finish callback');
+
+console.log('\nAll unit and integration checks PASSED!');
 process.exit(0);
