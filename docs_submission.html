@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>CIS046-3 Week 8 Form - Joshna Lama Tamang</title>
+<style>
+  body { font-family: Arial, sans-serif; font-size: 12px; line-height: 1.35; color: #111; max-width: 720px; margin: 16px auto; padding: 0 14px; }
+  .head { border-bottom: 2px solid #000; padding-bottom: 6px; margin-bottom: 10px; }
+  .row { display: flex; justify-content: space-between; margin-top: 3px; }
+  h1 { font-size: 15px; margin: 0 0 4px; }
+  h2 { font-size: 12.5px; text-transform: uppercase; color: #0b2545; margin: 10px 0 2px; border-bottom: 1px solid #ccc; }
+  .q { font-style: italic; color: #444; margin-bottom: 3px; }
+  p { margin: 0 0 6px; }
+</style>
+</head>
+<body>
+<div class="head">
+  <h1>CIS046-3 Software for Enterprise – AY 26/27</h1>
+  <div class="row"><span><strong>Student Name:</strong> Joshna Lama Tamang</span><span><strong>Student Number:</strong> 2425724</span></div>
+  <div class="row"><span><strong>Student Signature:</strong> _______________________</span><span><strong>Date:</strong> November 2026 (Week 8)</span></div>
+</div>
+
+<h2>Version Control</h2>
+<div class="q">How did you develop your code (e.g., what features have been added after first version)?</div>
+<p>Developed using Gitflow (<code>main</code>, <code>develop</code>, <code>feature/*</code> branches) and Conventional Commits on GitHub. After the first basic digit-guesser prototype, we added an npm monorepo (<code>client/</code>, <code>server/</code>, <code>shared/</code>), SpongeBob SquarePants UI, 1v1 SSE multiplayer duels, 5 game modes, an offline SVG fallback generator, HMAC sealing, and instant guest login.</p>
+
+<h2>Event Driven Architectures</h2>
+<div class="q">What in your code triggers events (e.g., GUI, buttons, timeout …)?</div>
+<p>A decoupled Pub/Sub <code>CustomEventBus</code> and SSE stream handle events triggered by: GUI button clicks (numpad digits, mode cards, poking SpongeBob), keyboard bindings (<code>0–9</code> keys, <code>Space</code> skip), countdown timers (15s Speed Rush &amp; match timers), win/loss state changes (audio chimes, score popups, mood shifts), and live SSE opponent updates.</p>
+
+<h2>Interoperability</h2>
+<div class="q">Do you use the API https://marcconrad.com/uob/tomato/api.php? If no, where in your code do you demonstrate interoperability? What protocols do you use?</div>
+<p>No; we consume <strong>Marc Conrad’s Banana API</strong> (<code>marcconrad.com/uob/banana/api.php?out=json</code>) over HTTPS/JSON with a 3.5s timeout and an offline procedural SVG fallback. We also use <strong>Server-Sent Events (SSE)</strong> for real-time multiplayer streaming and <strong>OAuth 2.0 / OpenID Connect</strong> for Google Sign-In.</p>
+
+<h2>Virtual Identity</h2>
+<div class="q">How did you implement virtual identity in your code? (e.g., Passwords, Cookies, IP Numbers …)</div>
+<p>Implemented via stateless JWTs in secure <code>HttpOnly</code> cookies, <code>bcryptjs</code> password hashing (10 salt rounds), Google OAuth 2.0 verification, cryptographically random Guest accounts (<code>node:crypto</code>), RBAC (Admin vs. Player), and IP rate limiting (60 auth requests / 15 min).</p>
+
+<h2>Any other interesting features:</h2>
+<p>Zero-asset Web Audio API sound synthesizer (oscillators &amp; gain envelopes), HMAC-SHA256 puzzle solution sealing with timing-safe verification, trigonometric mouse gaze-tracking on SpongeBob, and zero-config embedded SQLite (<code>node:sqlite</code>).</p>
+</body>
+</html>
