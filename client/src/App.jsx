@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { api } from './services/api.js';
 import { soundEngine } from './services/soundEngine.js';
@@ -9,6 +9,7 @@ import Leaderboard from './Leaderboard.jsx';
 import Profile from './Profile.jsx';
 import IdentityPromptModal from './components/IdentityPromptModal.jsx';
 import CinematicIntroModal from './components/CinematicIntroModal.jsx';
+import TelemetryDrawer from './components/TelemetryDrawer.jsx';
 
 const TABS = [
   ['play', '🍍 Arcade'],
@@ -20,22 +21,31 @@ const TABS = [
 export default function App() {
   const [user, setUser] = useState(null);
   const [ready, setReady] = useState(false);
-  const [tab, setTab] = useState('play');
+  const [tab, setTab] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('room') ? 'duel' : 'play';
+  });
+  const [inviteRoomCode, setInviteRoomCode] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    return (params.get('room') || '').toUpperCase().slice(0, 6);
+  });
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showIntroModal, setShowIntroModal] = useState(false);
+  const [showTelemetry, setShowTelemetry] = useState(false);
   const [isMuted, setIsMuted] = useState(soundEngine.isMuted());
 
+  const refreshUser = useCallback(() => {
+    return api('/api/auth/me').then((d) => setUser(d.user)).catch(() => {});
+  }, []);
+
   useEffect(() => {
-    // Attempt session resume
     api('/api/auth/me')
       .then((d) => setUser(d.user))
       .catch(() => {
-        // Not logged in -> prompt auth or instant guest
         setShowAuthModal(true);
       })
       .finally(() => {
         setReady(true);
-        // Check if intro has been seen
         if (!localStorage.getItem('spongebob_intro_seen')) {
           setShowIntroModal(true);
           localStorage.setItem('spongebob_intro_seen', 'true');
@@ -57,6 +67,17 @@ export default function App() {
     setTab('play');
     setShowAuthModal(true);
   };
+
+  const handleScoreUpdate = useCallback((newScore, newStreak) => {
+    setUser((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        ...(newScore !== undefined ? { score: newScore } : {}),
+        ...(newStreak !== undefined ? { streak: newStreak } : {}),
+      };
+    });
+  }, []);
 
   if (!ready) {
     return (
@@ -117,16 +138,15 @@ export default function App() {
 
         {/* Right utility buttons */}
         <div className="header-actions">
-          {/* Audio toggle button */}
           <button
             className="header-icon-btn"
             onClick={handleToggleSound}
             title={isMuted ? 'Unmute Audio' : 'Mute Audio'}
+            aria-label={isMuted ? 'Unmute Audio' : 'Mute Audio'}
           >
             {isMuted ? '🔇' : '🔊'}
           </button>
 
-          {/* Cinematic Intro replay button */}
           <button
             className="header-icon-btn"
             onClick={() => {
@@ -136,6 +156,14 @@ export default function App() {
             title="Watch Cinematic Intro"
           >
             🎬 Intro
+          </button>
+
+          <button
+            className={`header-icon-btn ${showTelemetry ? 'is-active-tool' : ''}`}
+            onClick={() => setShowTelemetry((s) => !s)}
+            title="Inspect Live EventBus Telemetry"
+          >
+            📡 EDA
           </button>
 
           {user ? (
@@ -171,7 +199,12 @@ export default function App() {
             {tab === 'play' && (
               <Game
                 user={user}
-                onScore={(newScore) => setUser((prev) => (prev ? { ...prev, score: newScore } : prev))}
+                onScore={handleScoreUpdate}
+                onRequireAuth={() => setShowAuthModal(true)}
+                onOpenDuel={() => {
+                  eventBus.emit('audio:play', { sound: 'bubble' });
+                  setTab('duel');
+                }}
               />
             )}
 
@@ -179,11 +212,17 @@ export default function App() {
               user ? (
                 <MultiplayerArena
                   user={user}
-                  onExit={() => setTab('play')}
+                  initialRoomCode={inviteRoomCode}
+                  onRefreshUser={refreshUser}
+                  onExit={() => {
+                    setInviteRoomCode('');
+                    setTab('play');
+                  }}
                 />
               ) : (
                 <div className="guest-login-required-card">
-                  <h2>⚓ DUEL ARENA REQUIRES VIRTUAL IDENTITY</h2>
+                  <span style={{ fontSize: '3.5rem' }}>⚔️</span>
+                  <h2>DUEL ARENA REQUIRES VIRTUAL IDENTITY</h2>
                   <p>Choose an instant guest nickname or sign in to challenge other players!</p>
                   <button className="action-btn-primary" onClick={() => setShowAuthModal(true)}>
                     Enter Virtual Identity Portal
@@ -196,6 +235,7 @@ export default function App() {
 
             {tab === 'me' && (
               <Profile
+                user={user}
                 onAvatarChange={(avatar) => setUser((prev) => (prev ? { ...prev, avatar } : prev))}
                 onOpenAuth={() => setShowAuthModal(true)}
               />
@@ -218,6 +258,12 @@ export default function App() {
       <CinematicIntroModal
         isOpen={showIntroModal}
         onClose={() => setShowIntroModal(false)}
+      />
+
+      {/* Live EDA Telemetry Drawer */}
+      <TelemetryDrawer
+        isOpen={showTelemetry}
+        onClose={() => setShowTelemetry(false)}
       />
     </div>
   );
