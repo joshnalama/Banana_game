@@ -50,7 +50,8 @@ banana-game/
         │   ├── FloatingPoints.jsx       # Animated floating score & combo indicators
         │   ├── IdentityPromptModal.jsx  # Google / Email / Instant Guest auth portal
         │   ├── GoogleSignInButton.jsx   # Google Identity Services SDK button
-        │   └── MatchIntro.jsx           # 3-2-1 arcade countdown with spacebar bypass
+        │   ├── MatchIntro.jsx           # 3-2-1 arcade countdown with spacebar bypass
+        │   └── TelemetryDrawer.jsx      # Live EventBus audit telemetry inspector
         ├── Game.jsx          # Single-player arcade controller
         ├── ModePicker.jsx    # Mode selection cards
         ├── Leaderboard.jsx   # Hall of Fame with medals & real-time rankings
@@ -99,6 +100,7 @@ banana-game/
 | **IdentityPromptModal** | `IdentityPromptModal.jsx` | Virtual Identity authentication modal supporting Google Sign-In, Email/Password login/registration, or Guest Play. |
 | **GoogleSignInButton** | `GoogleSignInButton.jsx` | Official Google Identity Services SDK button integration with credential callback handler. |
 | **MatchIntro** | `MatchIntro.jsx` | Arcade countdown sequence (3... 2... 1... I'M READY / SOLVE!) with particle field and spacebar bypass. |
+| **TelemetryDrawer** | `TelemetryDrawer.jsx` | Real-time EventBus signal audit drawer visualizing EDA events (`puzzle:start`, `puzzle:solved`, `audio:play`). |
 
 ---
 
@@ -124,5 +126,7 @@ Visit **`http://localhost:5173`** in your browser.
 
 Run unit & integration tests on contracts, fallback SVG generator, HMAC cryptographic sealing, and SSE room management:
 ```bash
-node scripts/test-endpoints.js
+npm test
+npm run test:http
+npm run build
 ```
