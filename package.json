@@ -11,6 +11,9 @@
   "scripts": {
     "postinstall": "npm install --prefix server && npm install --prefix client",
     "dev": "concurrently -n api,web -c yellow,green \"npm run dev --prefix server\" \"npm run dev --prefix client\"",
+    "test": "node scripts/test-endpoints.js",
+    "test:http": "node scripts/test-http.mjs",
+    "build": "npm run build --prefix client",
     "setup": "node scripts/setup.js"
   },
   "devDependencies": {
