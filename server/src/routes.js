@@ -8,6 +8,7 @@ import { generateProceduralPuzzle } from './fallbackPuzzle.js';
 import { createHMACSeal, verifyHMACSeal, generateGuestIdentifier } from './crypto.js';
 import { sseManager } from './sseManager.js';
 import { MODES as SHARED_MODES, SPONGEBOB_AVATARS } from '../../shared/src/constants.js';
+import { calculatePuzzleScore, validateDigit, validateEmail, validateUsername } from '../../shared/src/validation.js';
 
 const r = Router();
 const AVATARS = SPONGEBOB_AVATARS.map((a) => a.icon).concat(['🍌', '🌴', '🥥']);
@@ -15,16 +16,45 @@ const COOKIE = { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV =
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 60, message: { error: 'Too many attempts. Try again later.' } });
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
 
+// Persist 1v1 duel scores to user profiles on match completion
+sseManager.onMatchFinish((room) => {
+  if (room.persisted) return;
+  room.persisted = true;
+  const players = [room.host, room.guest].filter(Boolean);
+  for (const p of players) {
+    if (p.score > 0 || p.solved > 0) {
+      const wonBonus = room.winner === p.username ? 1 : 0;
+      try {
+        db.prepare('UPDATE users SET score=score+?, rounds_won=rounds_won+? WHERE id=?')
+          .run(p.score, wonBonus, p.id);
+      } catch (err) {
+        console.error('[Duel Persist Error]', err);
+      }
+    }
+  }
+});
+
 const publicUser = (u) => ({
   id: u.id,
   username: u.username,
   avatar: u.avatar,
   score: u.score,
+  streak: u.streak || 0,
   role: u.role || 'player',
   isGuest: Boolean(u.is_guest),
 });
 
 const isUnique = (e) => /UNIQUE constraint/i.test(e?.message || '');
+
+function optionalAuth(req, res, next) {
+  try {
+    const token = req.cookies.token || req.headers.authorization?.replace(/^Bearer\s+/i, '');
+    if (token) req.userId = jwt.verify(token, process.env.JWT_SECRET).id;
+  } catch {
+    req.userId = null;
+  }
+  next();
+}
 
 function requireAuth(req, res, next) {
   try {
@@ -58,8 +88,8 @@ r.get('/config', (req, res) => res.json({
 /* ---------- Virtual Identity & Auth ---------- */
 r.post('/auth/register', authLimiter, wrap(async (req, res) => {
   const { username = '', email = '', password = '', avatar = '🧽' } = req.body || {};
-  if (!/^[A-Za-z0-9_]{3,20}$/.test(username)) return res.status(400).json({ error: 'Username: 3-20 letters, numbers or _.' });
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 120) return res.status(400).json({ error: 'Enter a valid email address.' });
+  if (!validateUsername(username)) return res.status(400).json({ error: 'Username: 3-20 letters, numbers or _.' });
+  if (!validateEmail(email)) return res.status(400).json({ error: 'Enter a valid email address.' });
   if (typeof password !== 'string' || password.length < 8 || password.length > 72) return res.status(400).json({ error: 'Password must be 8-72 characters.' });
 
   try {
@@ -68,7 +98,7 @@ r.post('/auth/register', authLimiter, wrap(async (req, res) => {
     const { lastInsertRowid: id } = db.prepare('INSERT INTO users (username,email,password_hash,avatar,role,is_guest) VALUES (?,?,?,?,?,?)')
       .run(username, email.toLowerCase(), hash, chosenAvatar, 'player', 0);
     issue(res, Number(id));
-    res.status(201).json({ user: { id: Number(id), username, avatar: chosenAvatar, score: 0, role: 'player', isGuest: false } });
+    res.status(201).json({ user: { id: Number(id), username, avatar: chosenAvatar, score: 0, streak: 0, role: 'player', isGuest: false } });
   } catch (e) {
     if (isUnique(e)) return res.status(409).json({ error: 'Username or email already in use.' });
     throw e;
@@ -154,7 +184,7 @@ r.post('/auth/logout', (req, res) => {
 });
 
 r.get('/auth/me', requireAuth, (req, res) => {
-  const u = db.prepare('SELECT id,username,avatar,score,role,is_guest FROM users WHERE id=?').get(req.userId);
+  const u = db.prepare('SELECT id,username,avatar,score,streak,role,is_guest FROM users WHERE id=?').get(req.userId);
   if (!u) return res.status(401).json({ error: 'Session expired.' });
   res.json({ user: publicUser(u) });
 });
@@ -200,7 +230,10 @@ function lose(round, wrong) {
 
 r.post('/game/round', requireAuth, wrap(async (req, res) => {
   const mode = String(req.body?.mode || 'classic');
-  const cfg = SHARED_MODES[mode] || SHARED_MODES.classic;
+  if (!Object.hasOwn(SHARED_MODES, mode)) {
+    return res.status(400).json({ error: 'Unknown game mode.' });
+  }
+  const cfg = SHARED_MODES[mode];
 
   let solution;
   let image;
@@ -281,7 +314,7 @@ r.post('/game/giveup', requireAuth, (req, res) => {
 r.post('/game/answer', requireAuth, (req, res) => {
   const round = openRound(req, res); if (!round) return;
   const answer = Number(req.body?.answer);
-  if (!Number.isInteger(answer) || answer < 0 || answer > 9) {
+  if (!validateDigit(answer)) {
     return res.status(400).json({ error: 'Pick a digit from 0 to 9.' });
   }
 
@@ -296,10 +329,14 @@ r.post('/game/answer', requireAuth, (req, res) => {
   if (answer === round.solution) {
     const user = db.prepare('SELECT streak FROM users WHERE id=?').get(req.userId);
     const combo = (user?.streak || 0) + 1;
-    const base = Math.max(10, 100 - round.hints_used * 20 - round.wrong_attempts * 15);
-    const speed = Math.max(0, 20 - round.elapsed);
-    const comboMult = 1 + Math.min(combo - 1, 5) * 0.2;
-    const points = Math.round((base + speed) * round.cfg.mult * comboMult);
+    const points = calculatePuzzleScore({
+      base: 100,
+      hintsUsed: round.hints_used,
+      wrongAttempts: round.wrong_attempts,
+      elapsedSec: round.elapsed,
+      modeMult: round.cfg.mult,
+      combo,
+    });
 
     const done = db.prepare("UPDATE rounds SET status='won' WHERE id=? AND status='open'").run(round.id);
     if (!done.changes) return res.status(409).json({ error: 'This round is already finished.' });
@@ -387,7 +424,7 @@ r.post('/rooms/:code/forfeit', requireAuth, (req, res) => {
 });
 
 /* ---------- Leaderboard & Profile ---------- */
-r.get('/leaderboard', requireAuth, (req, res) => {
+r.get('/leaderboard', optionalAuth, (req, res) => {
   const rows = db.prepare('SELECT id,username,avatar,score,rounds_won,best_streak FROM users WHERE score>0 ORDER BY score DESC, rounds_won DESC, id ASC LIMIT 25').all();
   res.json({
     players: rows.map((p) => ({
@@ -396,7 +433,7 @@ r.get('/leaderboard', requireAuth, (req, res) => {
       score: p.score,
       won: p.rounds_won,
       bestStreak: p.best_streak,
-      me: p.id === req.userId,
+      me: Boolean(req.userId && p.id === req.userId),
     })),
   });
 });
